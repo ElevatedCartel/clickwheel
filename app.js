@@ -1,7 +1,7 @@
 import { db } from './db.js';
 import { readTags } from './tags.js';
 
-const APP_VERSION = '8';
+const APP_VERSION = '9';
 const ROWS = 7;
 const TICK = (2 * Math.PI) / 28; // wheel angle per scroll step
 const HOLD_MS = 450;
@@ -176,7 +176,6 @@ async function importFiles(fileList) {
   if (skipped) msg += `\n${skipped} already in library`;
   toast(msg);
   navigator.storage?.persist?.();
-  analyzeLibrary();
 }
 
 async function deleteTrack(id) {
@@ -429,6 +428,7 @@ function removeFromQueue(id) {
 
 audio.addEventListener('ended', () => {
   if (unlocking || audio.src === SILENT_WAV) return;
+  finishMeasuring();
   if (S.repeat === 'One') { audio.currentTime = 0; audio.play().catch(() => {}); } else next();
 });
 audio.addEventListener('play', () => {
@@ -594,11 +594,15 @@ function clickSound() {
 }
 // ---------------------------------------------------------------- sound check (volume leveling)
 
-// Each song is measured once (decode → gated RMS loudness, roughly like ReplayGain) and gets a
-// gain that brings it to a common level, capped so quiet songs are never boosted into clipping.
-// iOS fixes media volume at 1, so the gain is applied by routing the player through Web Audio.
+// Songs are measured while they play: a few times a second the app samples the audio going out,
+// and after about 5 seconds it eases the song toward a common loudness. After a minute the value
+// is saved, so later plays are leveled from the first second. Nothing is decoded up front: decoding
+// whole songs used too much memory and crashed the page on iPhone.
+// iOS fixes media volume at 1, so the gain is applied by routing the player through Web Audio,
+// with a limiter after it so a boosted song can never clip.
 const TARGET_DB = -14;
-let levelGain = null;
+let levelGain = null, analyser = null, sampleBuf = null, meterTimer = null;
+let meter = null; // { id, powers: [], peak } for the song being measured
 const dbToGain = (db) => Math.pow(10, db / 20);
 
 // Needs a tap (Web Audio can only start from one), so it's called from the input handlers.
@@ -607,7 +611,18 @@ function routeThroughGain() {
   try {
     const src = ac.createMediaElementSource(audio);
     levelGain = ac.createGain();
-    src.connect(levelGain).connect(ac.destination);
+    const limiter = ac.createDynamicsCompressor();
+    limiter.threshold.value = -1;
+    limiter.knee.value = 0;
+    limiter.ratio.value = 20;
+    limiter.attack.value = 0.003;
+    limiter.release.value = 0.25;
+    src.connect(levelGain).connect(limiter).connect(ac.destination);
+    analyser = ac.createAnalyser();
+    analyser.fftSize = 2048;
+    sampleBuf = new Float32Array(analyser.fftSize);
+    src.connect(analyser);
+    meterTimer = setInterval(sampleLoudness, 250);
     try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch { /* older Safari */ }
     applyLevel();
   } catch (err) {
@@ -615,72 +630,55 @@ function routeThroughGain() {
   }
 }
 
-function applyLevel() {
-  if (!levelGain) return;
-  const t = current();
-  const db = S.soundCheck && Number.isFinite(t?.gainDb) ? t.gainDb : 0;
-  levelGain.gain.setTargetAtTime(dbToGain(db), ac.currentTime, 0.05);
+function setLevel(db, smooth) {
+  if (levelGain) levelGain.gain.setTargetAtTime(dbToGain(db), ac.currentTime, smooth);
 }
 
-function gainFor(buf) {
-  const block = Math.max(1, Math.round(buf.sampleRate * 0.4));
-  const chans = [];
-  for (let c = 0; c < buf.numberOfChannels; c++) chans.push(buf.getChannelData(c));
-  const powers = [];
-  let peak = 0;
-  for (let s = 0; s < buf.length; s += block) {
-    const e = Math.min(buf.length, s + block);
-    let sum = 0;
-    for (const d of chans) {
-      for (let i = s; i < e; i++) {
-        const v = d[i];
-        sum += v * v;
-        if (v > peak) peak = v; else if (-v > peak) peak = -v;
-      }
-    }
-    powers.push(sum / ((e - s) * chans.length));
-  }
+function applyLevel() {
+  if (!levelGain) return;
+  finishMeasuring();
+  const t = current();
+  setLevel(S.soundCheck && Number.isFinite(t?.gainDb) ? t.gainDb : 0, 0.05);
+}
+
+function gainFromPowers(powers, peak) {
   const audible = powers.filter((p) => p > 1e-7); // ignore silence below about -70 dB
-  if (!audible.length) return 0;
+  if (!audible.length) return null;
   const mean = audible.reduce((a, b) => a + b, 0) / audible.length;
   const body = audible.filter((p) => p > mean * 0.1); // ignore quiet passages 10 dB under the average
   const loudness = 10 * Math.log10(body.reduce((a, b) => a + b, 0) / body.length);
-  const headroom = peak > 0 ? -20 * Math.log10(peak) - 1 : 0;
-  return Math.round(clamp(TARGET_DB - loudness, -12, Math.min(9, Math.max(0, headroom))) * 10) / 10;
+  const headroom = peak > 0 ? -20 * Math.log10(peak) : 0;
+  return Math.round(clamp(TARGET_DB - loudness, -12, Math.min(8, Math.max(0, headroom))) * 10) / 10;
 }
 
-async function measureGain(t) {
-  try {
-    const blob = await readMedia(t.id);
-    if (!blob || blob.size > 80e6) return 0; // very long files would use too much memory to decode
-    const OAC = window.OfflineAudioContext || window.webkitOfflineAudioContext;
-    const buf = await new OAC(1, 1, 44100).decodeAudioData(await blob.arrayBuffer());
-    return gainFor(buf);
-  } catch {
-    return 0;
+function sampleLoudness() {
+  const t = current();
+  if (!S.soundCheck || !t || t.kind === 'video' || Number.isFinite(t.gainDb) || audio.paused) return;
+  if (meter?.id !== t.id) meter = { id: t.id, powers: [], peak: 0 };
+  analyser.getFloatTimeDomainData(sampleBuf);
+  // The player's own volume (computers only; iPhone keeps it at 1) is applied before this point.
+  const vol = audio.volume > 0.01 ? audio.volume : 1;
+  let sum = 0;
+  for (const v of sampleBuf) { sum += v * v; const a = Math.abs(v) / vol; if (a > meter.peak) meter.peak = a; }
+  meter.powers.push(sum / sampleBuf.length / (vol * vol));
+  const n = meter.powers.length;
+  if (n >= 20 && n % 8 === 0) { // after ~5 s, ease toward the estimate (slowly, so it doesn't pump)
+    const g = gainFromPowers(meter.powers, meter.peak);
+    if (g != null) setLevel(g, 1.5);
   }
+  if (n >= 240) finishMeasuring(); // a minute of audio is plenty
 }
 
-let analyzing = false;
-async function analyzeLibrary() {
-  if (analyzing || !S.soundCheck) return;
-  analyzing = true;
-  try {
-    while (S.soundCheck) {
-      // Songs about to play first, then the rest of the library.
-      const t = neighbors().find((x) => x.gainDb == null) || music().find((x) => x.gainDb == null);
-      if (!t) break;
-      const g = await measureGain(t);
-      if (!byId(t.id)) continue; // deleted while measuring
-      t.gainDb = g;
-      db.put('tracks', t).catch(() => {});
-      if (t === current()) applyLevel();
-      if (top().route.t === 'about') render();
-      await new Promise((r) => setTimeout(r, 30));
-    }
-  } finally {
-    analyzing = false;
-  }
+function finishMeasuring() {
+  const m = meter;
+  meter = null;
+  if (!m || m.powers.length < 20) return;
+  const t = byId(m.id);
+  const g = gainFromPowers(m.powers, m.peak);
+  if (!t || g == null) return;
+  t.gainDb = g;
+  db.put('tracks', t).catch(() => {});
+  if (top().route.t === 'about') render();
 }
 
 function toggleSoundCheck() {
@@ -688,9 +686,7 @@ function toggleSoundCheck() {
   ls.set('soundCheck', S.soundCheck);
   if (S.soundCheck) {
     routeThroughGain();
-    analyzeLibrary();
-    const left = music().filter((t) => t.gainDb == null).length;
-    if (left) toast(`Measuring ${plural(left, 'song')}…`);
+    toast('Sound Check on.\nSongs level out as they play.', 2500);
   }
   applyLevel();
 }
@@ -1415,7 +1411,23 @@ addEventListener('resize', layout);
 
 // ---------------------------------------------------------------- boot
 
+// Crash guard: a flag is set while the app starts and cleared after 8 s or on a normal close.
+// If it's still set at the next launch, the last one crashed early; Sound Check is the only
+// heavy feature, so it's switched off to let the app open.
+function crashGuard() {
+  const crashed = ls.get('launching', false);
+  ls.set('launching', true);
+  setTimeout(() => ls.set('launching', false), 8000);
+  if (crashed && S.soundCheck) {
+    S.soundCheck = false;
+    ls.set('soundCheck', false);
+    return true;
+  }
+  return false;
+}
+
 async function boot() {
+  const recovered = crashGuard();
   applyTheme();
   layout();
   pagesEl.append(el('div', 'page'));
@@ -1424,13 +1436,13 @@ async function boot() {
     S.tracks = tracks;
     S.playlists = playlists.sort((a, b) => a.createdAt - b.createdAt);
     restoreResume();
-    analyzeLibrary();
   } catch (err) {
     console.error(err);
     toast('Storage unavailable.\nPrivate Browsing?', 4000);
   }
   render();
+  if (recovered) toast('The app closed unexpectedly,\nso Sound Check was turned off.', 4000);
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch((e) => console.warn('SW', e));
 }
-addEventListener('pagehide', saveResume);
+addEventListener('pagehide', () => { saveResume(); ls.set('launching', false); });
 boot();
