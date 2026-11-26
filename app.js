@@ -1,7 +1,7 @@
 import { db } from './db.js';
 import { readTags } from './tags.js';
 
-const APP_VERSION = '9';
+const APP_VERSION = '11';
 const ROWS = 7;
 const TICK = (2 * Math.PI) / 28; // wheel angle per scroll step
 const HOLD_MS = 450;
@@ -255,7 +255,7 @@ function start(url, play) {
   audio.src = url;
   applyLevel();
   S.playing = play;
-  if (play) audio.play().catch((e) => { if (e.name === 'NotAllowedError') { S.playing = false; render(); } });
+  if (play) { levelRun(true); audio.play().catch((e) => { if (e.name === 'NotAllowedError') { S.playing = false; render(); } }); }
   updateSession();
   render();
   saveResume();
@@ -371,6 +371,7 @@ function clearUpNext() {
 function resume() {
   if (!current()) return;
   if (!audio.src || audio.src === SILENT_WAV) { load(true); return; }
+  levelRun(true);
   audio.play().catch(() => {});
   S.playing = true;
   updateSession();
@@ -378,6 +379,7 @@ function resume() {
 }
 function pause() {
   audio.pause();
+  levelRun(false);
   S.playing = false;
   updateSession();
   render();
@@ -432,12 +434,12 @@ audio.addEventListener('ended', () => {
   if (S.repeat === 'One') { audio.currentTime = 0; audio.play().catch(() => {}); } else next();
 });
 audio.addEventListener('play', () => {
-  if (levelGain && ac?.state !== 'running') ac.resume().catch(() => {});
+  levelRun(true);
   if (!unlocking) { S.playing = true; registerControls(); render(); }
 });
 audio.addEventListener('pause', () => {
   // Phone calls, Siri, unplugged headphones: the system pauses us.
-  if (!unlocking && !audio.ended && audio.src) { S.playing = false; render(); }
+  if (!unlocking && !audio.ended && audio.src) { S.playing = false; levelRun(false); render(); }
 });
 audio.addEventListener('loadedmetadata', () => {
   const t = current();
@@ -601,29 +603,36 @@ function clickSound() {
 // iOS fixes media volume at 1, so the gain is applied by routing the player through Web Audio,
 // with a limiter after it so a boosted song can never clip.
 const TARGET_DB = -14;
-let levelGain = null, analyser = null, sampleBuf = null, meterTimer = null;
+// Sound Check gets its own audio context, separate from the wheel clicks: on iPhone a routed player
+// keeps repeating its last fraction of a second while paused unless the context is suspended too,
+// and the click context is woken by every tap.
+let lc = null, levelGain = null, analyser = null, sampleBuf = null, meterTimer = null;
 let meter = null; // { id, powers: [], peak } for the song being measured
 const dbToGain = (db) => Math.pow(10, db / 20);
 
 // Needs a tap (Web Audio can only start from one), so it's called from the input handlers.
 function routeThroughGain() {
-  if (levelGain || !S.soundCheck || !ac) return;
+  if (levelGain || !S.soundCheck) return;
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return;
   try {
-    const src = ac.createMediaElementSource(audio);
-    levelGain = ac.createGain();
-    const limiter = ac.createDynamicsCompressor();
+    lc = new AC();
+    const src = lc.createMediaElementSource(audio);
+    levelGain = lc.createGain();
+    const limiter = lc.createDynamicsCompressor();
     limiter.threshold.value = -1;
     limiter.knee.value = 0;
     limiter.ratio.value = 20;
     limiter.attack.value = 0.003;
     limiter.release.value = 0.25;
-    src.connect(levelGain).connect(limiter).connect(ac.destination);
-    analyser = ac.createAnalyser();
+    src.connect(levelGain).connect(limiter).connect(lc.destination);
+    analyser = lc.createAnalyser();
     analyser.fftSize = 2048;
     sampleBuf = new Float32Array(analyser.fftSize);
     src.connect(analyser);
     meterTimer = setInterval(sampleLoudness, 250);
     try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch { /* older Safari */ }
+    levelRun(!audio.paused);
     applyLevel();
   } catch (err) {
     console.warn('Sound Check unavailable', err);
@@ -631,7 +640,14 @@ function routeThroughGain() {
 }
 
 function setLevel(db, smooth) {
-  if (levelGain) levelGain.gain.setTargetAtTime(dbToGain(db), ac.currentTime, smooth);
+  if (levelGain) levelGain.gain.setTargetAtTime(dbToGain(db), lc.currentTime, smooth);
+}
+
+// Run the Sound Check context only while the song is playing.
+function levelRun(on) {
+  if (!lc) return;
+  if (on && lc.state !== 'running') lc.resume().catch(() => {});
+  else if (!on && lc.state === 'running') lc.suspend().catch(() => {});
 }
 
 function applyLevel() {
@@ -1128,6 +1144,7 @@ function menuFor(r) {
         info('Total Time', clock(total)),
         info('Storage Used', S.storageText),
         ...(S.soundCheck ? [info('Sound Check', `${music().filter((t) => t.gainDb != null).length} of ${music().length} measured`)] : []),
+        ...(ls.get('restarts', 0) ? [info('Unexpected Restarts', ls.get('restarts', 0))] : []),
         info('Version', APP_VERSION),
       ] };
     }
@@ -1414,10 +1431,16 @@ addEventListener('resize', layout);
 // Crash guard: a flag is set while the app starts and cleared after 8 s or on a normal close.
 // If it's still set at the next launch, the last one crashed early; Sound Check is the only
 // heavy feature, so it's switched off to let the app open.
+// 'alive' is set while the app is on screen and cleared when it goes to the background or closes,
+// so it's only still set at launch if the page crashed while you were using it (Safari then reloads
+// it, which looks like the whole screen flashing). Those crashes are counted in About, and since
+// they've only been reported with Sound Check on, it's switched off.
 function crashGuard() {
-  const crashed = ls.get('launching', false);
+  const crashed = ls.get('launching', false) || ls.get('alive', false);
   ls.set('launching', true);
+  ls.set('alive', true);
   setTimeout(() => ls.set('launching', false), 8000);
+  if (crashed) ls.set('restarts', ls.get('restarts', 0) + 1);
   if (crashed && S.soundCheck) {
     S.soundCheck = false;
     ls.set('soundCheck', false);
@@ -1441,8 +1464,9 @@ async function boot() {
     toast('Storage unavailable.\nPrivate Browsing?', 4000);
   }
   render();
-  if (recovered) toast('The app closed unexpectedly,\nso Sound Check was turned off.', 4000);
+  if (recovered) toast('The app restarted unexpectedly,\nso Sound Check was turned off.', 4000);
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch((e) => console.warn('SW', e));
 }
-addEventListener('pagehide', () => { saveResume(); ls.set('launching', false); });
+addEventListener('pagehide', () => { saveResume(); ls.set('launching', false); ls.set('alive', false); });
+document.addEventListener('visibilitychange', () => ls.set('alive', document.visibilityState === 'visible'));
 boot();
