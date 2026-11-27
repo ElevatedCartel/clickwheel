@@ -40,7 +40,15 @@ Edit the files, change `VERSION` in `sw.js` (for example `clickwheel-v2`), and u
 
 You can also tap rows on the screen directly. On a computer, the arrow keys, Enter, Esc and Space work, and so does the trackpad over the wheel.
 
-**Playlists:** Playlists → New Playlist… → name it → check songs.
+**Videos:** import MP4, M4V or MOV files the same way as songs; they show up under **Videos** on the main menu. Tapping one in Videos plays it inside the screen: the wheel scrubs, center or ⏯ plays and pauses, ⏮/⏭ jump 30 seconds, holding center goes full screen, and MENU stops it. Videos can also go in playlists alongside songs (marked "(Video)"). There they play like a song, sound only, so they keep going with the screen locked. Hold a video for Play Next, Add to Playlist or Watch Video.
+
+**"Can't read this song":** import the same files again. Anything already in the library that can't be read gets repaired in place, keeping its playlists.
+
+**Up Next:** on Now Playing, center-click (or hold) → **Up Next**. It's also on the main menu while something plays. Center-click a song there to play it now. Hold a song for Play Next, Move to End or Remove. From any song's menu, **Play Next** puts it right after the current song and **Play Later** adds it to the end.
+
+**Sound Check (volume leveling):** Settings → **Sound Check**. Each song is measured while it plays: it levels out within the first few seconds, and after a minute the measurement is saved, so later plays are leveled from the start. Settings → About shows how many songs are measured. If the app crashes soon after opening, it turns Sound Check off on its own. If music stops when the phone locks with Sound Check on, turn it off.
+
+**Playlists:** Playlists → New Playlist… → name it → check songs and videos.
 Inside a playlist, **Edit Playlist** has Add Songs, Remove Songs, Rename and Delete. It also has **Reorder Songs**: center-click a song to pick it up, turn the wheel to move it, and center-click to drop it.
 
 ## Limits of a web app on iPhone

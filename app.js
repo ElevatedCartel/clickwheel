@@ -1,7 +1,7 @@
 import { db } from './db.js';
 import { readTags } from './tags.js';
 
-const APP_VERSION = '11';
+const APP_VERSION = '13';
 const ROWS = 7;
 const TICK = (2 * Math.PI) / 28; // wheel angle per scroll step
 const HOLD_MS = 450;
@@ -524,8 +524,10 @@ const SILENT_WAV = (() => {
 
 // ---------------------------------------------------------------- video
 
-// Videos play on their own page, separate from the music queue: one <video> at a time, inside the
-// screen like a video iPod. Wheel scrubs, center or ⏯ plays/pauses, ⏮/⏭ jump 30 s, hold center = full screen.
+// In playlists and the queue a video plays like a song: sound only, through the song player, so it
+// keeps going with the screen locked. Watching one (from Videos, or Watch Video in its menu) opens it
+// inside the screen like a video iPod: wheel scrubs, center or ⏯ plays/pauses, ⏮/⏭ jump 30 s,
+// hold center = full screen.
 let videoEl = null, videoURL = null;
 
 function playVideo(t) {
@@ -966,10 +968,12 @@ document.addEventListener('keydown', (e) => {
 
 const item = (title, action, more = {}) => ({ title, action, acc: 'chev', ...more });
 
-function songRows(list) {
+const label = (t) => (t.kind === 'video' ? t.title + ' (Video)' : t.title);
+
+function songRows(list, name = label) {
   const playingId = current()?.id;
   return list.map((t, i) => ({
-    title: t.title,
+    title: name(t),
     acc: t.id === playingId ? 'speaker' : null,
     action: () => { playList(list, i); push({ t: 'nowPlaying' }); },
     hold: () => push({ t: 'songActions', id: t.id }),
@@ -1047,18 +1051,18 @@ function menuFor(r) {
     case 'plAdd': {
       const p = plById(r.id);
       return { title: 'Add Songs', alpha: true, empty: 'No songs to add.\nImport some first.',
-        items: songs().map((t) => ({ title: t.title, acc: { check: !!p?.trackIds.includes(t.id) }, action: () => togglePl(r.id, t.id) })) };
+        items: S.tracks.slice().sort((a, b) => cmp(a.title, b.title)).map((t) => ({ title: label(t), acc: { check: !!p?.trackIds.includes(t.id) }, action: () => togglePl(r.id, t.id) })) };
     }
     case 'plRemove': {
       const p = plById(r.id);
       return { title: 'Remove Songs', empty: 'Playlist is empty',
-        items: (p ? plTracks(p) : []).map((t, i) => ({ title: t.title, acc: { value: 'Remove' },
+        items: (p ? plTracks(p) : []).map((t, i) => ({ title: label(t), acc: { value: 'Remove' },
           action: () => { editPl(r.id, (x) => x.trackIds.splice(i, 1)); toast('Removed'); } })) };
     }
     case 'plReorder': {
       const p = plById(r.id);
       return { title: S.held == null ? 'Reorder' : 'Moving…', empty: 'Playlist is empty',
-        items: (p ? plTracks(p) : []).map((t, i) => ({ title: t.title, acc: S.held === i ? 'grip' : null })) };
+        items: (p ? plTracks(p) : []).map((t, i) => ({ title: label(t), acc: S.held === i ? 'grip' : null })) };
     }
     case 'plDelete':
       return { title: 'Delete?', items: [
@@ -1079,8 +1083,9 @@ function menuFor(r) {
       return { title: t.title, items: [
         ...lead,
         item('Add to Playlist', () => push({ t: 'addTo', id: t.id })),
-        item('Go to Album', () => push({ t: 'album', title: t.album, artist: t.artist })),
-        item('Go to Artist', () => push({ t: 'artist', name: t.artist })),
+        ...(t.kind === 'video' ? [item('Watch Video', () => playVideo(t))] : [
+          item('Go to Album', () => push({ t: 'album', title: t.album, artist: t.artist })),
+          item('Go to Artist', () => push({ t: 'artist', name: t.artist }))]),
         item('Delete from Library', () => push({ t: 'songDelete', id: t.id })),
       ] };
     }
@@ -1088,7 +1093,7 @@ function menuFor(r) {
       const items = [];
       for (let i = S.index + 1; i < S.queue.length; i++) {
         const t = S.queue[i];
-        items.push({ title: t.title, acc: null,
+        items.push({ title: label(t), acc: null,
           action: () => { jumpTo(i); showNowPlaying(); },
           hold: () => push({ t: 'queueItem', pos: i, id: t.id }) });
       }
@@ -1115,8 +1120,9 @@ function menuFor(r) {
       return { title: 'Delete?', items: [
         item('Cancel', pop, { acc: null }),
         item(byId(r.id)?.kind === 'video' ? 'Delete Video' : 'Delete Song', async () => {
+          const video = byId(r.id)?.kind === 'video';
           await deleteTrack(r.id);
-          toast('Song deleted');
+          toast(video ? 'Video deleted' : 'Song deleted');
           popUntil((x) => x.t !== 'nowPlaying' && !(['songActions', 'songDelete', 'addTo'].includes(x.t) && x.id === r.id));
         }, { acc: null }),
       ] };
@@ -1152,7 +1158,7 @@ function menuFor(r) {
       return { title: 'Now Playing', items: [] };
     case 'videos':
       return { title: 'Videos', alpha: true, empty: 'No videos.\nImport MP4 files\nfrom the main menu.',
-        items: videos().map((t) => ({ title: t.title, acc: null, action: () => playVideo(t), hold: () => push({ t: 'songDelete', id: t.id }) })) };
+        items: videos().map((t) => ({ title: t.title, acc: null, action: () => playVideo(t), hold: () => push({ t: 'songActions', id: t.id }) })) };
     case 'video':
       return { title: byId(r.id)?.title ?? 'Video', items: [] };
   }
