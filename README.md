@@ -1,68 +1,73 @@
-# ClickWheel (web version)
+# ClickWheel
 
-An iPod classic with a click wheel that you add to your iPhone home screen from Safari. It needs no Xcode, no App Store and no Apple developer account. It's ten static files with no outside code, no analytics and no server.
+A music player for your iPhone that looks and works like an iPod classic, click wheel included. You add your own music files, and they play offline.
 
-## Put it on your phone
+It's free, there's no account, and there's nothing to download from the App Store. Your music stays on your phone: nothing is uploaded, and there are no ads or tracking.
 
-You need to host this folder at your own HTTPS address. Both options below are free.
+## Install it on your iPhone
 
-**Option A: Cloudflare Pages (drag and drop)**
-1. Make a free Cloudflare account, then go to Workers & Pages → Create → Pages → **Upload assets**.
-2. Name the project, drag in the contents of this `web` folder, and deploy.
-3. You get an address like `https://your-name.pages.dev`.
+1. Open the app's link in **Safari**. It's on the right side of this page under **About** (on a phone, near the top).
+2. Tap the **Share** button, then **Add to Home Screen**.
+3. Open ClickWheel from its new icon, and always use that icon. Music you add in a Safari tab doesn't carry over.
 
-**Option B: GitHub Pages**
-1. Make a new repository and upload the contents of this `web` folder with Add file → Upload files.
-2. Go to Settings → Pages → Deploy from a branch → `main` / root.
-3. You get an address like `https://your-username.github.io/repo-name/`. The code is public, but none of your music or data ever goes there.
+## Add your music
 
-**Then, on the iPhone:**
-1. Open the address in Safari.
-2. Tap Share → **Add to Home Screen**.
-3. Always open it from the home-screen icon. Installed web apps get longer-lasting storage and run full screen.
-4. Tap **Import Songs** and pick music from the Files app (On My iPhone, iCloud Drive, Downloads…).
+You need music files saved on your phone or in iCloud Drive. ClickWheel can't play songs from Apple Music or Spotify.
 
-## Updating it
+1. On the main menu, choose **Import Songs**.
+2. Find your music in the file picker, select as many songs as you like, and tap **Open**.
 
-Edit the files, change `VERSION` in `sw.js` (for example `clickwheel-v2`), and upload again. Your phone picks up the new version the second time you open the app after the upload.
+**Import Folder** adds a whole folder at once, on iPhones that support it.
 
-## Controls
+- **Music:** MP3, M4A, AAC, ALAC, FLAC, WAV, AIFF, Opus and Ogg. Opus and Ogg need iOS 18.4 or later.
+- **Videos:** MP4, M4V and MOV. They appear under **Videos**.
 
-| Gesture | Lists | Now Playing |
+Keep your original files. If your phone runs very low on storage, iOS can clear the app's library, and you'd need to import again.
+
+## Use the wheel
+
+| Do this | In a menu | While a song plays |
 |---|---|---|
-| Circle the ring | Scroll. It speeds up on long lists and shows a big index letter. | Scrub through the song. On a computer it changes the volume instead; center-click switches to scrubbing. |
-| Center click | Select | — |
-| Hold center | Song options: Play Next, Add to Playlist, Go to Album/Artist, Delete | Options for this song |
-| MENU | Back | Back |
-| ⏮ / ⏭ tap | Previous / next | Previous / next |
-| ⏮ / ⏭ hold | Rewind / fast-forward | Rewind / fast-forward |
-| ⏯ | Play / pause | Play / pause |
+| Circle your thumb around the wheel | Scroll | Move through the song |
+| Press the center | Select | Open song options |
+| Hold the center | Open song options | Open song options |
+| MENU | Go back | Go back |
+| ⏮ or ⏭ | Previous or next song | Previous or next song |
+| Hold ⏮ or ⏭ | Rewind or fast-forward | Rewind or fast-forward |
+| ⏯ | Play or pause | Play or pause |
 
-You can also tap rows on the screen directly. On a computer, the arrow keys, Enter, Esc and Space work, and so does the trackpad over the wheel.
+While a video plays, circle the wheel to move through it, press ⏮ or ⏭ to jump 30 seconds, and hold the center for full screen.
 
-**Videos:** import MP4, M4V or MOV files the same way as songs; they show up under **Videos** on the main menu. Tapping one in Videos plays it inside the screen: the wheel scrubs, center or ⏯ plays and pauses, ⏮/⏭ jump 30 seconds, holding center goes full screen, and MENU stops it. Videos can also go in playlists alongside songs (marked "(Video)"). There they play like a song, sound only, so they keep going with the screen locked. Hold a video for Play Next, Add to Playlist or Watch Video.
+You can also tap items on the screen. To change the volume, use the buttons on the side of your phone.
 
-**"Can't read this song":** import the same files again. Anything already in the library that can't be read gets repaired in place, keeping its playlists.
+## Playlists and Up Next
 
-**Up Next:** on Now Playing, center-click (or hold) → **Up Next**. It's also on the main menu while something plays. Center-click a song there to play it now. Hold a song for Play Next, Move to End or Remove. From any song's menu, **Play Next** puts it right after the current song and **Play Later** adds it to the end.
+- **Make a playlist:** go to **Playlists → New Playlist…**, name it, then pick your songs.
+- **Change a playlist:** open it and choose **Edit Playlist** to add, remove or reorder songs, rename it or delete it.
+- **Reorder a playlist:** in **Reorder Songs**, press the center to pick a song up, circle the wheel to move it, and press again to drop it.
+- **Choose what plays next:** hold the center button on a song, then pick **Play Next** or **Play Later**.
+- **Save your playlists:** use **Settings → Back Up Playlists** now and then. This saves the lists, not the music. To get them back, import your music, then choose **Restore Playlists**.
 
-**Sound Check (volume leveling):** Settings → **Sound Check**. Each song is measured while it plays: it levels out within the first few seconds, and after a minute the measurement is saved, so later plays are leveled from the start. Settings → About shows how many songs are measured. If the app crashes soon after opening, it turns Sound Check off on its own. If music stops when the phone locks with Sound Check on, turn it off.
+## Settings
 
-**Playlists:** Playlists → New Playlist… → name it → check songs and videos.
-Inside a playlist, **Edit Playlist** has Add Songs, Remove Songs, Rename and Delete. It also has **Reorder Songs**: center-click a song to pick it up, turn the wheel to move it, and center-click to drop it.
+- **Finish:** white, silver or black.
+- **Clicker** and **Haptics:** the click sound and the tap you feel as you scroll. Haptics don't work on every iOS version.
+- **Shuffle** and **Repeat.**
+- **Sound Check:** plays songs at a similar volume. MP3 and Opus songs are evened out when you import them, so you only need this for other formats.
 
-## Limits of a web app on iPhone
+## If something isn't right
 
-- **Volume:** iOS doesn't let web pages set volume, so use the phone's side buttons. On the phone, the wheel scrubs through the song on Now Playing.
-- **Haptics:** a wheel-tick tap uses a Safari 18 trick and may not work on every iOS version. The click sound always works, though the ringer switch silences it.
-- **Your library lives inside the app.** iOS can clear a web app's storage if the phone runs critically low on space. Your original files stay where they were in Files, so you can re-import them. Use **Settings → Back Up Playlists** now and then; **Restore Playlists** matches songs by title and artist.
-- **No folder import:** pick multiple files instead. In the iPhone file picker, tap Select, then select all.
+**A song has the wrong title or artist.** Rename the file to `Artist - Title` and import it again. The song updates and stays in your playlists.
 
-## Files
+**It says "Can't read this song."** Import the same file again. It's repaired in place.
 
-- `index.html`, `app.css`: the device and its screen
-- `app.js`: menus, wheel input, player, playlists
-- `tags.js`: reads song info and cover art from MP3, M4A and FLAC files
-- `db.js`: on-device storage (IndexedDB)
-- `sw.js`: offline caching of the app's own files
-- `manifest.webmanifest`, `icon-*.png`: home-screen install
+**A song won't play.** Files bought with copy protection won't work. For Opus and Ogg files, check that your iPhone is on iOS 18.4 or later.
+
+**The app keeps restarting, or music stops when the phone locks.** Turn off **Settings → Sound Check**.
+
+**You don't have the latest version.** Close the app completely and open it again. The version number is in **Settings → About**.
+
+---
+
+ClickWheel is an independent project. It isn't made by or connected with Apple.
+
