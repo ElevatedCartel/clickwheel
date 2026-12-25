@@ -1,7 +1,9 @@
 import { db } from './db.js';
 import { readTags } from './tags.js';
+import { songNames, artistKey } from './names.js';
+import { levelSong } from './level.js';
 
-const APP_VERSION = '13';
+const APP_VERSION = '14';
 const ROWS = 7;
 const TICK = (2 * Math.PI) / 28; // wheel angle per scroll step
 const HOLD_MS = 450;
@@ -130,51 +132,143 @@ async function readMedia(id) {
   return null;
 }
 
+// The last stretch of audio in an Opus/Ogg file, without the page headers in between: tag editors
+// renumber or resize the pages but leave the audio itself alone.
+async function oggAudioEnd(blob) {
+  const b = new Uint8Array(await blob.slice(-512 * 1024).arrayBuffer());
+  const page = (p) => b[p] === 0x4f && b[p + 1] === 0x67 && b[p + 2] === 0x67 && b[p + 3] === 0x53 && b[p + 4] === 0;
+  let p = 0;
+  while (p < b.length && !page(p)) p++;
+  const bodies = [];
+  while (p + 27 < b.length && page(p)) {
+    const from = p + 27 + b[p + 26];
+    let end = from;
+    for (let i = p + 27; i < from; i++) end += b[i];
+    bodies.push(b.subarray(from, end));
+    p = end;
+  }
+  return new Blob([new Blob(bodies).slice(-128 * 1024)]);
+}
+
+// A fingerprint of the audio, from three spots counted back from the end of the file. Renaming a
+// file or fixing its tags doesn't change it, so a corrected copy updates the song already here.
+async function fingerprint(blob) {
+  if ((await blob.slice(0, 4).text()) === 'OggS') blob = await oggAudioEnd(blob);
+  const spots = [4096, 512 * 1024, 1024 * 1024].map((back) => {
+    const end = Math.max(0, blob.size - back);
+    return blob.slice(Math.max(0, end - 32768), end);
+  });
+  const b = new Uint8Array(await new Blob(spots).arrayBuffer());
+  let h1 = 0xdeadbeef, h2 = 0x41c6ce57;
+  for (const x of b) { h1 = Math.imul(h1 ^ x, 2654435761); h2 = Math.imul(h2 ^ x, 1597334677); h1 ^= h1 >>> 15; h2 ^= h2 >>> 13; }
+  return (h1 >>> 0).toString(16) + '-' + (h2 >>> 0).toString(16);
+}
+
+async function findExisting(f, sig) {
+  const hit = S.tracks.find((t) => t.sig === sig);
+  if (hit) return hit;
+  // Songs from before version 14 have no fingerprint yet.
+  const old = S.tracks.filter((t) => !t.sig && t.size === f.size);
+  const named = old.find((t) => t.fileName === f.name);
+  if (named) return named;
+  for (const t of old) {
+    const blob = await readMedia(t.id);
+    if (blob && (await fingerprint(blob)) === sig) return t;
+  }
+  return null;
+}
+
+// Measures and levels one stored song. If the app ever dies in here, the song itself is already
+// saved, and the next launch marks it so it isn't tried again (see crashGuard).
+async function levelTrack(t, f) {
+  ls.set('leveling', t.id);
+  try {
+    const buf = await f.arrayBuffer();
+    const r = await levelSong(buf, ls.get('opusGain', null));
+    if (r.opusWorks != null) ls.set('opusGain', r.opusWorks);
+    if (r.changed) {
+      const ext = (f.name.split('.').pop() || '').toLowerCase();
+      await db.put('audio', { type: f.type || MIME[ext] || 'audio/mpeg', buf }, t.id);
+      const u = readyURLs.get(t.id);
+      if (u && u !== audio.src) { URL.revokeObjectURL(u); readyURLs.delete(t.id); }
+    }
+    t.leveled = r.ok;
+    if (r.ok) t.gainDb = r.gainDb; else delete t.gainDb;
+  } catch (err) {
+    console.warn('Could not level', f.name, err);
+    t.leveled = false;
+  }
+  ls.set('leveling', null);
+  await db.put('tracks', t);
+  return t.leveled;
+}
+
+let importing = false;
 async function importFiles(fileList) {
+  if (importing) { toast('Still importing…'); return; }
   const files = [...fileList].filter((f) => f.type.startsWith('audio/') || isVideoFile(f) || AUDIO_EXT.test(f.name));
   if (!files.length) { toast('No audio or video files selected'); return; }
-  let added = 0, skipped = 0, repaired = 0;
+  importing = true;
+  try { await importAll(files); } finally { importing = false; }
+}
+
+async function importAll(files) {
+  let added = 0, skipped = 0, updated = 0, failed = 0, unleveled = 0;
+  const known = new Set(music().filter((t) => t.album !== 'Unknown Album').map((t) => artistKey(t.artist)));
   for (const [i, f] of files.entries()) {
     toast(`Importing ${i + 1} of ${files.length}…`, 0);
     try {
-      const dup = S.tracks.find((t) => t.fileName === f.name && t.size === f.size);
-      if (dup) {
-        // Already in the library: keep it (and its playlists) but replace the data if it can't be read.
-        if (await readMedia(dup.id)) skipped++;
-        else { await storeMedia(dup.id, f); readyURLs.delete(dup.id); repaired++; }
-        continue;
-      }
       const video = isVideoFile(f);
+      const sig = await fingerprint(f);
+      const old = await findExisting(f, sig);
       const tags = video ? {} : await readTags(f);
-      const id = crypto.randomUUID();
-      await storeMedia(id, f);
-      if (tags.art) await db.put('art', tags.art, id);
-      const t = {
-        id,
-        kind: video ? 'video' : 'audio',
-        title: tags.title || f.name.replace(/\.[^.]+$/, ''),
-        artist: tags.artist || 'Unknown Artist',
-        album: tags.album || 'Unknown Album',
+      const name = video ? { title: f.name.normalize('NFC').replace(/\.[^.]+$/, '') } : songNames(f.name, tags, known);
+      if (!video && tags.album && name.artist) known.add(artistKey(name.artist));
+      const info = {
+        title: name.title,
+        artist: name.artist || 'Unknown Artist',
+        album: name.album || 'Unknown Album',
         trackNo: tags.trackNo ?? null,
-        duration: 0, // filled in the first time it plays
-        hasArt: !!tags.art,
         fileName: f.name,
         size: f.size,
-        addedAt: Date.now(),
+        sig,
       };
+      const t = old ?? { id: crypto.randomUUID(), kind: video ? 'video' : 'audio', duration: 0, hasArt: false, addedAt: Date.now() };
+      const changed = !old || ['title', 'artist', 'album', 'trackNo'].some((k) => old[k] !== info[k]) || (!!tags.art && !old.hasArt);
+      const unreadable = old && !(await readMedia(old.id));
+      // Already leveled, or tried and not possible: nothing left to do for the sound.
+      const needsLevel = !video && (unreadable || t.leveled == null);
+      if (!old || unreadable) {
+        await storeMedia(t.id, f);
+        readyURLs.delete(t.id);
+      }
+      if (tags.art) {
+        await db.put('art', tags.art, t.id);
+        const u = artURLs.get(t.id);
+        if (u) URL.revokeObjectURL(u);
+        artURLs.delete(t.id);
+        info.hasArt = true;
+      }
+      Object.assign(t, info);
       await db.put('tracks', t);
-      S.tracks.push(t);
-      added++;
+      if (!old) { S.tracks.push(t); added++; }
+      else if (changed || unreadable || needsLevel) updated++;
+      else skipped++;
+      if (needsLevel && !(await levelTrack(t, f))) unleveled++;
     } catch (err) {
       console.error('Import failed', f.name, err);
       if (err?.name === 'QuotaExceededError') { toast('Out of storage space'); render(); return; }
+      failed++;
     }
   }
+  updateSession();
   render();
-  let msg = added ? `Imported ${plural(added, 'file')}` : 'Nothing new imported';
-  if (repaired) msg += `\nRepaired ${plural(repaired, 'file')}`;
-  if (skipped) msg += `\n${skipped} already in library`;
-  toast(msg);
+  const msg = [added ? `Imported ${plural(added, 'file')}` : updated ? '' : 'Nothing new imported'];
+  if (updated) msg.push(`Updated ${plural(updated, 'file')}`);
+  if (skipped) msg.push(`${skipped} already in library`);
+  if (unleveled) msg.push(`${unleveled} couldn’t be leveled`);
+  if (failed) msg.push(`${failed} failed`);
+  toast(msg.filter(Boolean).join('\n'), 3500);
   navigator.storage?.persist?.();
 }
 
@@ -704,7 +798,7 @@ function toggleSoundCheck() {
   ls.set('soundCheck', S.soundCheck);
   if (S.soundCheck) {
     routeThroughGain();
-    toast('Sound Check on.\nSongs level out as they play.', 2500);
+    toast('Sound Check on.\nMP3 and Opus are already leveled;\nthis covers other formats.', 3500);
   }
   applyLevel();
 }
@@ -1441,13 +1535,16 @@ addEventListener('resize', layout);
 // so it's only still set at launch if the page crashed while you were using it (Safari then reloads
 // it, which looks like the whole screen flashing). Those crashes are counted in About, and since
 // they've only been reported with Sound Check on, it's switched off.
+let leveledLast = null; // the song being leveled when the app last closed, if any
 function crashGuard() {
   const crashed = ls.get('launching', false) || ls.get('alive', false);
+  leveledLast = ls.get('leveling', null);
+  ls.set('leveling', null);
   ls.set('launching', true);
   ls.set('alive', true);
   setTimeout(() => ls.set('launching', false), 8000);
   if (crashed) ls.set('restarts', ls.get('restarts', 0) + 1);
-  if (crashed && S.soundCheck) {
+  if (crashed && !leveledLast && S.soundCheck) {
     S.soundCheck = false;
     ls.set('soundCheck', false);
     return true;
@@ -1463,6 +1560,8 @@ async function boot() {
   try {
     const [tracks, playlists] = await Promise.all([db.all('tracks'), db.all('playlists')]);
     S.tracks = tracks;
+    const stuck = leveledLast && byId(leveledLast);
+    if (stuck) { stuck.leveled = false; db.put('tracks', stuck).catch(() => {}); }
     S.playlists = playlists.sort((a, b) => a.createdAt - b.createdAt);
     restoreResume();
   } catch (err) {
@@ -1473,6 +1572,6 @@ async function boot() {
   if (recovered) toast('The app restarted unexpectedly,\nso Sound Check was turned off.', 4000);
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch((e) => console.warn('SW', e));
 }
-addEventListener('pagehide', () => { saveResume(); ls.set('launching', false); ls.set('alive', false); });
+addEventListener('pagehide', () => { saveResume(); ls.set('launching', false); ls.set('alive', false); ls.set('leveling', null); });
 document.addEventListener('visibilitychange', () => ls.set('alive', document.visibilityState === 'visible'));
 boot();

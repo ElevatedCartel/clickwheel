@@ -1,6 +1,6 @@
 // Reads title / artist / album / track number / cover art from audio files,
 // with no libraries: ID3v2 (+ ID3v1 fallback) for MP3, iTunes atoms for M4A/AAC/ALAC,
-// Vorbis comments for FLAC. Everything returned is plain data; callers render it as text.
+// Vorbis comments for FLAC, Opus and Ogg. Everything returned is plain data; callers render it as text.
 
 export async function readTags(file) {
   try {
@@ -8,6 +8,7 @@ export async function readTags(file) {
     if (str(head, 0, 3) === 'ID3') return fill(await id3v2(file, head), file);
     if (str(head, 4, 4) === 'ftyp') return await mp4(file);
     if (str(head, 0, 4) === 'fLaC') return await flac(file);
+    if (str(head, 0, 4) === 'OggS') return await ogg(file);
     return (await id3v1(file)) ?? {};
   } catch (err) {
     console.warn('Could not read tags for', file.name, err);
@@ -195,12 +196,82 @@ function ilst(b, moov) {
   return out;
 }
 
-// ---------- FLAC
+// ---------- FLAC, Opus, Ogg Vorbis
+
+function vorbisComments(b, out) {
+  const utf8 = new TextDecoder('utf-8');
+  let p = 4 + u32le(b, 0); // vendor string
+  const count = u32le(b, p); p += 4;
+  for (let i = 0; i < count && p + 4 <= b.length; i++) {
+    const n = u32le(b, p); p += 4;
+    const entry = b.subarray(p, p + n); p += n;
+    const eq = entry.indexOf(61); // "="
+    if (eq < 0) continue;
+    const key = str(entry, 0, eq).toUpperCase();
+    if (key === 'METADATA_BLOCK_PICTURE') {
+      try { flacPicture(Uint8Array.from(atob(str8(entry, eq + 1)), (c) => c.charCodeAt(0)), out); } catch { /* bad picture: keep the text */ }
+      continue;
+    }
+    const val = () => clean(utf8.decode(entry.subarray(eq + 1)));
+    if (key === 'TITLE') out.title ??= val();
+    else if (key === 'ARTIST') out.artist ??= val();
+    else if (key === 'ALBUMARTIST') out.albumArtist ??= val();
+    else if (key === 'ALBUM') out.album ??= val();
+    else if (key === 'TRACKNUMBER') out.trackNo ??= trackNo(val());
+  }
+}
+// Pictures are too long to pass to String.fromCharCode in one go.
+const str8 = (b, off) => new TextDecoder('iso-8859-1').decode(b.subarray(off));
+
+function flacPicture(b, out) {
+  const picType = u32(b, 0);
+  let p = 4;
+  p += 4 + u32(b, p); // MIME
+  p += 4 + u32(b, p); // description
+  p += 16; // width, height, depth, colors
+  const n = u32(b, p); p += 4;
+  const blob = image(b.slice(p, p + n));
+  if (blob && (picType === 3 || !out.art)) out.art = blob;
+}
+
+function finish(out) {
+  out.artist ??= out.albumArtist;
+  delete out.albumArtist;
+  return out;
+}
+
+// Tags are the second packet of the stream; with cover art it can run over many pages.
+async function ogg(file) {
+  const parts = [];
+  let packet = 0, off = 0;
+  while (off + 27 <= file.size && off < 32 * 1024 * 1024) {
+    const h = await bytes(file, off, off + 27 + 255);
+    if (str(h, 0, 4) !== 'OggS') break;
+    const lacing = h.subarray(27, 27 + h[26]);
+    const total = lacing.reduce((a, n) => a + n, 0);
+    const body = await bytes(file, off + 27 + h[26], off + 27 + h[26] + total);
+    let p = 0;
+    for (const n of lacing) {
+      if (packet === 1) parts.push(body.subarray(p, p + n));
+      p += n;
+      if (n === 255) continue;
+      if (packet++ < 1) continue;
+      const b = new Uint8Array(await new Blob(parts).arrayBuffer());
+      const skip = str(b, 0, 8) === 'OpusTags' ? 8 : str(b, 1, 6) === 'vorbis' ? 7 : 0;
+      const out = {};
+      if (skip) vorbisComments(b.subarray(skip), out);
+      return finish(out);
+    }
+    off += 27 + h[26] + total;
+  }
+  return {};
+}
+
+// ---------- FLAC file layout
 
 async function flac(file) {
   const out = {};
   let off = 4;
-  let albumArtist;
   for (let guard = 0; guard < 64 && off + 4 <= file.size; guard++) {
     const h = await bytes(file, off, off + 4);
     const last = h[0] & 0x80;
@@ -209,36 +280,13 @@ async function flac(file) {
     if (type === 4 || type === 6) {
       const b = await bytes(file, off + 4, off + 4 + len);
       if (type === 4) {
-        const utf8 = new TextDecoder('utf-8');
-        let p = 4 + u32le(b, 0); // vendor string
-        const count = u32le(b, p); p += 4;
-        for (let i = 0; i < count && p + 4 <= b.length; i++) {
-          const n = u32le(b, p); p += 4;
-          const entry = utf8.decode(b.subarray(p, p + n)); p += n;
-          const eq = entry.indexOf('=');
-          if (eq < 0) continue;
-          const key = entry.slice(0, eq).toUpperCase();
-          const val = clean(entry.slice(eq + 1));
-          if (key === 'TITLE') out.title ??= val;
-          else if (key === 'ARTIST') out.artist ??= val;
-          else if (key === 'ALBUMARTIST') albumArtist ??= val;
-          else if (key === 'ALBUM') out.album ??= val;
-          else if (key === 'TRACKNUMBER') out.trackNo ??= trackNo(val);
-        }
+        vorbisComments(b, out);
       } else {
-        const picType = u32(b, 0);
-        let p = 4;
-        p += 4 + u32(b, p); // MIME
-        p += 4 + u32(b, p); // description
-        p += 16; // width, height, depth, colors
-        const n = u32(b, p); p += 4;
-        const blob = image(b.subarray(p, p + n));
-        if (blob && (picType === 3 || !out.art)) out.art = blob;
+        flacPicture(b, out);
       }
     }
     off += 4 + len;
     if (last) break;
   }
-  out.artist ??= albumArtist;
-  return out;
+  return finish(out);
 }
