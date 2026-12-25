@@ -3,7 +3,7 @@ import { readTags } from './tags.js';
 import { songNames, artistKey } from './names.js';
 import { levelSong } from './level.js';
 
-const APP_VERSION = '14';
+const APP_VERSION = '15';
 const ROWS = 7;
 const TICK = (2 * Math.PI) / 28; // wheel angle per scroll step
 const HOLD_MS = 450;
@@ -203,6 +203,63 @@ async function levelTrack(t, f) {
   return t.leveled;
 }
 
+// Goes up when names or tags are read better, so Update Song Info knows which songs to redo.
+const INFO_VERSION = 1;
+
+// Settings → Update Song Info: rereads the name, tags and cover of songs already in the library,
+// from the copy stored here. One song at a time, and nothing is decoded, so it stays light. Each
+// song is saved as it's done: if the app closes partway, running it again carries on from there.
+async function updateSongInfo() {
+  if (importing) { toast('Still working…'); return; }
+  const stuck = ls.get('updatingInfo', null); // the song it was on if the app closed unexpectedly
+  const todo = music().filter((t) => t.infoV !== INFO_VERSION);
+  if (!todo.length) { toast('Song info is up to date'); return; }
+  importing = true;
+  let updated = 0, unreadable = 0;
+  const known = new Set(music().filter((t) => t.infoV === INFO_VERSION && t.album !== 'Unknown Album').map((t) => artistKey(t.artist)));
+  try {
+    for (const [i, t] of todo.entries()) {
+      if (!byId(t.id)) continue; // deleted meanwhile
+      if (t.id === stuck) { t.infoV = INFO_VERSION; await db.put('tracks', t); unreadable++; continue; }
+      toast(`Updating ${i + 1} of ${todo.length}…`, 0);
+      ls.set('updatingInfo', t.id);
+      try {
+        const blob = await readMedia(t.id);
+        if (!blob) { unreadable++; continue; }
+        const tags = await readTags(blob);
+        const name = songNames(t.fileName || t.title, tags, known);
+        if (tags.album && name.artist) known.add(artistKey(name.artist));
+        const info = {
+          title: name.title,
+          artist: name.artist || 'Unknown Artist',
+          album: name.album || t.album || 'Unknown Album',
+          trackNo: tags.trackNo ?? t.trackNo ?? null,
+        };
+        let changed = Object.keys(info).some((k) => t[k] !== info[k]);
+        const sig = t.sig ?? await fingerprint(blob);
+        if (!byId(t.id)) continue;
+        if (tags.art && !t.hasArt) {
+          await db.put('art', tags.art, t.id);
+          artURLs.delete(t.id);
+          info.hasArt = changed = true;
+        }
+        Object.assign(t, info, { sig, infoV: INFO_VERSION });
+        await db.put('tracks', t);
+        if (changed) updated++;
+      } catch (err) {
+        console.warn('Could not update', t.fileName, err);
+        unreadable++;
+      }
+    }
+  } finally {
+    importing = false;
+    ls.set('updatingInfo', null);
+  }
+  updateSession();
+  render();
+  toast((updated ? `Updated ${plural(updated, 'song')}` : 'No changes needed') + (unreadable ? `\n${unreadable} couldn’t be read` : ''), 3500);
+}
+
 let importing = false;
 async function importFiles(fileList) {
   if (importing) { toast('Still importing…'); return; }
@@ -232,6 +289,7 @@ async function importAll(files) {
         fileName: f.name,
         size: f.size,
         sig,
+        infoV: INFO_VERSION,
       };
       const t = old ?? { id: crypto.randomUUID(), kind: video ? 'video' : 'audio', duration: 0, hasArt: false, addedAt: Date.now() };
       const changed = !old || ['title', 'artist', 'album', 'trackNo'].some((k) => old[k] !== info[k]) || (!!tags.art && !old.hasArt);
@@ -1231,6 +1289,7 @@ function menuFor(r) {
         item('Haptics', () => { S.haptics = !S.haptics; ls.set('haptics', S.haptics); }, { acc: { value: S.haptics ? 'On' : 'Off' } }),
         item('Finish', () => { S.theme = cycle(['white', 'silver', 'black'], S.theme); ls.set('theme', S.theme); applyTheme(); },
           { acc: { value: S.theme[0].toUpperCase() + S.theme.slice(1) } }),
+        item('Update Song Info', updateSongInfo, { acc: null }),
         item('Back Up Playlists', backup, { acc: null }),
         item('Restore Playlists', () => $('#restore').click(), { acc: null }),
       ] };
@@ -1572,6 +1631,6 @@ async function boot() {
   if (recovered) toast('The app restarted unexpectedly,\nso Sound Check was turned off.', 4000);
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch((e) => console.warn('SW', e));
 }
-addEventListener('pagehide', () => { saveResume(); ls.set('launching', false); ls.set('alive', false); ls.set('leveling', null); });
+addEventListener('pagehide', () => { saveResume(); ls.set('launching', false); ls.set('alive', false); ls.set('leveling', null); ls.set('updatingInfo', null); });
 document.addEventListener('visibilitychange', () => ls.set('alive', document.visibilityState === 'visible'));
 boot();
